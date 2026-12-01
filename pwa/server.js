@@ -284,10 +284,21 @@ function createServer() {
           }
           const code = String(msg.roomCode || '').trim().toUpperCase().slice(0, 12);
           joinRoom(peer, code ? `room:${code}` : defaultRoom);
-        } else if (msg.to && peers.has(msg.to)) {
-          const target = peers.get(msg.to);
-          if (target.room && target.room === peer.room) {
-            target.send({ ...msg, from: peer.id, fromName: peer.name });
+        } else if (msg.to || msg.toClientId) {
+          let target = msg.to ? peers.get(msg.to) : null;
+          // Fallback to clientId if target reconnected with a new socket while sender was picking files
+          if ((!target || target.socket.destroyed) && msg.toClientId) {
+            for (const p of peers.values()) {
+              if (!p.socket.destroyed && p.room === peer.room && p.clientId === msg.toClientId) {
+                target = p;
+                break;
+              }
+            }
+          }
+          if (target && !target.socket.destroyed && target.room && target.room === peer.room) {
+            target.send({ ...msg, from: peer.id, fromClientId: peer.clientId, fromName: peer.name });
+          } else if (msg.type === 'transfer-req' && msg.reqId) {
+            peer.send({ type: 'peer-offline', reqId: msg.reqId });
           }
         }
       }

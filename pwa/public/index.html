@@ -49,7 +49,7 @@
   .file-item:last-child { border-bottom: none; }
   .fmeta { color: #94a3b8; font-size: .76rem; margin-top: 2px; }
   .badge-saved { font-size: .74rem; color: #4ade80; white-space: nowrap; }
-  .modal-bg { display: none; position: fixed; inset: 0; background: rgba(2,6,23,.82); align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+  .modal-bg { display: none; position: fixed; inset: 0; background: rgba(2,6,23,.85); align-items: center; justify-content: center; padding: 16px; z-index: 9999; }
   .modal { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 20px; width: 100%; max-width: 360px; text-align: center; }
   #qr-install { background: #fff; padding: 12px; border-radius: 12px; width: fit-content; margin: 12px auto; }
   .url { font-family: monospace; font-size: .82rem; color: #38bdf8; word-break: break-all; margin-bottom: 12px; }
@@ -182,6 +182,7 @@ async function checkAppUpdate() {
       setTimeout(() => location.reload(), 800);
     }
     currentVersion = d.version;
+    updateSelfLabel();
   } catch {}
 }
 
@@ -300,7 +301,8 @@ if (!savedName) {
 }
 nameInput.value = savedName;
 function updateSelfLabel() {
-  document.getElementById('self-label').textContent = `Máy này: ${nameInput.value.trim()}`;
+  const ver = currentVersion ? ` · v.${currentVersion.slice(0, 5)}` : '';
+  document.getElementById('self-label').textContent = `Máy này: ${nameInput.value.trim()}${ver}`;
 }
 updateSelfLabel();
 function rerollFruitName() {
@@ -390,7 +392,14 @@ function connectWS() {
       if (p) {
         clearTimeout(p.timer);
         pendingReqs.delete(msg.reqId);
-        p.resolve(Boolean(msg.accepted));
+        p.resolve({ accepted: Boolean(msg.accepted), peerId: msg.from });
+      }
+    } else if (msg.type === 'peer-offline') {
+      const p = pendingReqs.get(msg.reqId);
+      if (p) {
+        clearTimeout(p.timer);
+        pendingReqs.delete(msg.reqId);
+        p.reject(new Error('Thiết bị nhận vừa tạm ngắt kết nối — hãy mở lại app trên máy nhận rồi thử lại'));
       }
     } else if (msg.type === 'offer') {
       if (!acceptedSenders.has(msg.from)) return;
@@ -441,16 +450,16 @@ function respondTransfer(accepted) {
   showNextIncomingReq();
 }
 
-function requestTransferApproval(peerId, peerName, files, totalBytes) {
+function requestTransferApproval(peerId, peerClientId, peerName, files, totalBytes) {
   const reqId = Math.random().toString(36).slice(2) + Date.now().toString(36);
   const previewNames = files.slice(0, 5).map(f => f.name || 'file');
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pendingReqs.delete(reqId);
-      reject(new Error(`${peerName} không phản hồi yêu cầu (quá 60 giây)`));
+      reject(new Error(`${peerName} không phản hồi yêu cầu (quá 60 giây — kiểm tra máy nhận đã mở app bản mới chưa)`));
     }, 60000);
     pendingReqs.set(reqId, { resolve, reject, timer });
-    sendWS({ type: 'transfer-req', to: peerId, reqId, count: files.length, totalBytes, previewNames });
+    sendWS({ type: 'transfer-req', to: peerId, toClientId: peerClientId, reqId, count: files.length, totalBytes, previewNames });
   });
 }
 
@@ -500,7 +509,7 @@ function renderPeers(peers) {
       if (input.files && input.files.length) {
         const list = Array.from(input.files);
         input.value = '';
-        sendFilesToPeer(p.id, p.name, list);
+        sendFilesToPeer(p.id, p.clientId, p.name, list);
       }
     });
     card.appendChild(input);
@@ -591,18 +600,19 @@ function waitBuffer(dc) {
   });
 }
 
-async function sendFilesToPeer(peerId, peerName, files) {
+async function sendFilesToPeer(peerId, peerClientId, peerName, files) {
   try {
     const totalBytes = files.reduce((s, f) => s + f.size, 0);
     setProgress(`⏳ Đang chờ ${peerName} chấp nhận...`, `${files.length} file (${fmtSize(totalBytes)})`, 0);
-    const accepted = await requestTransferApproval(peerId, peerName, files, totalBytes);
-    if (!accepted) {
+    const res = await requestTransferApproval(peerId, peerClientId, peerName, files, totalBytes);
+    if (!res.accepted) {
       setProgress(`✕ ${peerName} đã từ chối nhận file`, `${files.length} file chưa được gửi`, 0);
       return;
     }
+    const livePeerId = res.peerId || peerId;
 
     setProgress(`Đang kết nối P2P tới ${peerName}...`, `Chuẩn bị gửi ${files.length} file`, 0);
-    const dc = await ensureChannel(peerId, peerName);
+    const dc = await ensureChannel(livePeerId, peerName);
     let sentBytes = 0;
 
     dc.send(JSON.stringify({ type: 'batch-start', count: files.length, totalBytes }));
