@@ -95,13 +95,20 @@ function createServer() {
   function broadcastRoom(room) {
     const ids = rooms.get(room);
     if (!ids) return;
-    // Deduplicate peers by clientId so a refreshed tab on the same device never shows up as a ghost peer
-    const byClient = new Map();
+    // Keep only the newest live socket per device (dedupe by clientId, and by ip+name+device for Safari/PWA duplicates)
+    const byKey = new Map();
     for (const id of ids) {
       const p = peers.get(id);
-      if (p) byClient.set(p.clientId || p.id, p);
+      if (!p || p.socket.destroyed) continue;
+      const key = p.clientId ? `cid:${p.clientId}` : `dev:${p.ip}|${p.name}|${p.device}`;
+      byKey.set(key, p);
     }
-    const list = [...byClient.values()].map((p) => ({
+    // Second pass: if same IP + exact same name + device (e.g. Safari & installed PWA on same iPhone), keep newest
+    const byIdentity = new Map();
+    for (const p of byKey.values()) {
+      byIdentity.set(`${p.ip}|${p.name}|${p.device}`, p);
+    }
+    const list = [...byIdentity.values()].map((p) => ({
       id: p.id,
       clientId: p.clientId || p.id,
       name: p.name,
@@ -111,11 +118,16 @@ function createServer() {
       const p = peers.get(id);
       if (p) {
         const myKey = p.clientId || p.id;
+        const myIdent = `${p.ip}|${p.name}|${p.device}`;
         p.send({
           type: 'peers',
           selfId: p.id,
           room,
-          peers: list.filter((x) => x.id !== id && x.clientId !== myKey),
+          peers: list.filter((x) => {
+            const xp = peers.get(x.id);
+            const xIdent = xp ? `${xp.ip}|${xp.name}|${xp.device}` : '';
+            return x.id !== id && x.clientId !== myKey && xIdent !== myIdent;
+          }),
         });
       }
     }
@@ -185,17 +197,30 @@ function createServer() {
 
     const id = crypto.randomBytes(6).toString('hex');
     const defaultRoom = getDefaultRoom(req);
+    const fwd = (req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    const clientIp = (fwd || req.socket.remoteAddress || '').replace(/^::ffff:/, '');
     const peer = {
       id,
+      clientId: null,
+      ip: clientIp,
       name: 'Thiết bị mới',
       device: 'phone',
       room: null,
+      alive: true,
       socket,
       send(obj) {
         if (!socket.destroyed) socket.write(wsFrame(JSON.stringify(obj)));
       },
     };
     peers.set(id, peer);
+
+    // Heartbeat: terminate zombie sockets left behind when a phone locks screen or reloads
+    const pingTimer = setInterval(() => {
+      if (socket.destroyed) return clearInterval(pingTimer);
+      if (!peer.alive) return socket.destroy();
+      peer.alive = false;
+      socket.write(wsFrame(Buffer.alloc(0), 0x9));
+    }, 15000);
 
     let buf = Buffer.alloc(0);
     socket.on('data', (chunk) => {
@@ -227,7 +252,9 @@ function createServer() {
         }
         buf = buf.subarray(offset + maskLen + len);
 
+        peer.alive = true;
         if (opcode === 0x8) return socket.end();
+        if (opcode === 0xA) continue; // pong
         if (opcode === 0x9) {
           socket.write(wsFrame(payload, 0xA));
           continue;
@@ -242,9 +269,17 @@ function createServer() {
         }
 
         if (msg.type === 'join') {
-          peer.clientId = String(msg.clientId || '').trim().slice(0, 32) || peer.id;
+          peer.clientId = String(msg.clientId || '').trim().slice(0, 32) || null;
           peer.name = String(msg.name || 'Thiết bị').slice(0, 40);
           peer.device = String(msg.device || 'phone').slice(0, 16);
+          // Evict any previous stale socket belonging to the same clientId
+          if (peer.clientId) {
+            for (const [oldId, oldPeer] of peers.entries()) {
+              if (oldId !== peer.id && oldPeer.clientId === peer.clientId) {
+                oldPeer.socket.destroy();
+              }
+            }
+          }
           const code = String(msg.roomCode || '').trim().toUpperCase().slice(0, 12);
           joinRoom(peer, code ? `room:${code}` : defaultRoom);
         } else if (msg.to && peers.has(msg.to)) {
@@ -257,6 +292,7 @@ function createServer() {
     });
 
     const cleanup = () => {
+      clearInterval(pingTimer);
       leaveRoom(peer);
       peers.delete(id);
     };

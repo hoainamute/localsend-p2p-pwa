@@ -115,13 +115,17 @@
   </div>
 </div>
 
-<!-- Modal Share QR cài App -->
+<!-- Modal Share QR & Link cài App -->
 <div class="modal-bg" id="qr-modal" onclick="if(event.target===this)closeInstallQr()">
   <div class="modal">
-    <h3 style="margin:0 0 6px">📲 Chia sẻ QR cài App</h3>
-    <div style="font-size:.82rem;color:#94a3b8;margin-bottom:8px">Người nhận quét mã QR này bằng Camera để mở và cài đặt LocalSend lên điện thoại</div>
+    <h3 style="margin:0 0 6px">📲 Chia sẻ App cho người khác</h3>
+    <div style="font-size:.82rem;color:#94a3b8;margin-bottom:8px">Quét mã QR hoặc gửi link để người khác mở và cài LocalSend lên điện thoại</div>
     <div id="qr-install"></div>
     <div class="url" id="qr-install-url"></div>
+    <div class="row" style="margin-bottom:10px">
+      <button style="flex:1" onclick="nativeShareApp()">Gửi link (Zalo / AirDrop)</button>
+      <button class="sec" onclick="copyInstallUrl()" id="copy-url-btn">Copy</button>
+    </div>
     <button class="sec" style="width:100%" onclick="closeInstallQr()">Đóng</button>
   </div>
 </div>
@@ -583,13 +587,37 @@ async function shareAllFiles() {
 }
 
 // --- Modals ---
+function getInstallUrl() {
+  return `${location.origin}/?install=1`;
+}
 function openInstallQr() {
-  const url = `${location.origin}/?install=1`;
+  const url = getInstallUrl();
   document.getElementById('qr-install-url').textContent = url;
   const q = document.getElementById('qr-install');
   q.innerHTML = '';
   if (window.QRCode) new QRCode(q, { text: url, width: 200, height: 200 });
   document.getElementById('qr-modal').style.display = 'flex';
+}
+async function nativeShareApp() {
+  const url = getInstallUrl();
+  if (navigator.share) {
+    try {
+      await navigator.share({
+        title: 'LocalSend P2P',
+        text: 'Mở link để cài LocalSend và gửi file trực tiếp qua Wi-Fi:',
+        url
+      });
+      return;
+    } catch {}
+  }
+  copyInstallUrl();
+}
+async function copyInstallUrl() {
+  const url = getInstallUrl();
+  try { await navigator.clipboard.writeText(url); } catch {}
+  const btn = document.getElementById('copy-url-btn');
+  btn.textContent = '✓ Đã copy';
+  setTimeout(() => (btn.textContent = 'Copy'), 1800);
 }
 function closeInstallQr() {
   document.getElementById('qr-modal').style.display = 'none';
