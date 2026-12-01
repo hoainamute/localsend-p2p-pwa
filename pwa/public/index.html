@@ -664,7 +664,8 @@ async function saveReceivedFile(name, size, mime, from, blob, checksumOk, checks
   const savedDirect = checksumOk ? await writeToSelectedFolder(name, blob) : false;
   const url = savedDirect ? null : URL.createObjectURL(blob);
   const now = new Date().toLocaleTimeString('vi-VN');
-  receivedFiles.unshift({ name, size, mime, from, time: now, url, blob: savedDirect ? null : blob, savedDirect, checksumOk, checksumHex });
+  const autoSaved = savedDirect || (checksumOk && !isIOS);
+  receivedFiles.unshift({ name, size, mime, from, time: now, url, blob: savedDirect ? null : blob, savedDirect, saved: autoSaved, checksumOk, checksumHex });
   renderReceived();
   if (checksumOk && !savedDirect && !isIOS) {
     triggerDownload(url, name);
@@ -674,10 +675,12 @@ async function saveReceivedFile(name, size, mime, from, blob, checksumOk, checks
 function renderReceived() {
   document.getElementById('recv-count').textContent = receivedFiles.length;
   const list = document.getElementById('recv-list');
-  const pending = receivedFiles.filter(f => !f.savedDirect && f.checksumOk);
-  document.getElementById('share-all-btn').style.display = pending.length > 0 ? 'inline-block' : 'none';
+  const unsaved = receivedFiles.filter(f => !f.saved && f.checksumOk);
+  const shareBtn = document.getElementById('share-all-btn');
+  shareBtn.style.display = unsaved.length > 0 ? 'inline-block' : 'none';
+  shareBtn.textContent = `Lưu tất cả (${unsaved.length})`;
   list.innerHTML = receivedFiles.map((f, i) => `
-    <div class="file-item">
+    <div class="file-item" style="${f.saved ? 'opacity:.72' : ''}">
       <div style="min-width:0">
         <div style="word-break:break-all;font-weight:500">${esc(f.name)}</div>
         <div class="fmeta">Từ ${esc(f.from)} · ${f.time} · ${fmtSize(f.size)} · ${f.checksumOk ? `<span class="ok">✓ CRC ${f.checksumHex}</span>` : `<span style="color:#f87171">✗ Lỗi checksum</span>`}</div>
@@ -686,7 +689,9 @@ function renderReceived() {
         ? `<span style="font-size:.74rem;color:#f87171">Hỏng file</span>`
         : f.savedDirect
           ? `<span class="badge-saved">✓ Đã tự lưu</span>`
-          : `<button class="sm" onclick="downloadOne(${i})">Lưu</button>`}
+          : f.saved
+            ? `<div style="display:flex;align-items:center;gap:6px;flex-shrink:0"><span class="badge-saved">✓ Đã lưu</span><button class="sm sec" onclick="downloadOne(${i})">Lưu lại</button></div>`
+            : `<button class="sm" onclick="downloadOne(${i})">Lưu</button>`}
     </div>
   `).join('');
 }
@@ -697,21 +702,43 @@ async function downloadOne(idx) {
   if (isIOS && navigator.canShare && item.blob) {
     const file = new File([item.blob], item.name, { type: item.mime });
     if (navigator.canShare({ files: [file] })) {
-      try { await navigator.share({ files: [file] }); return; } catch {}
+      try {
+        await navigator.share({ files: [file] });
+        item.saved = true;
+        renderReceived();
+      } catch {} // User cancelled iOS Share Sheet -> keep as unsaved
+      return;
     }
   }
-  if (item.url) triggerDownload(item.url, item.name);
+  if (item.url) {
+    triggerDownload(item.url, item.name);
+    item.saved = true;
+    renderReceived();
+  }
 }
 
 async function shareAllFiles() {
-  const pending = receivedFiles.filter(f => !f.savedDirect);
+  const unsaved = receivedFiles.filter(f => !f.saved && f.checksumOk);
+  if (!unsaved.length) return;
   if (navigator.canShare) {
-    const files = pending.slice(0, 50).map(f => new File([f.blob], f.name, { type: f.mime }));
+    const batch = unsaved.slice(0, 50);
+    const files = batch.map(f => new File([f.blob], f.name, { type: f.mime }));
     if (navigator.canShare({ files })) {
-      try { await navigator.share({ files }); return; } catch {}
+      try {
+        await navigator.share({ files });
+        batch.forEach(f => (f.saved = true));
+        renderReceived();
+      } catch {} // User cancelled iOS Share Sheet -> keep as unsaved
+      return;
     }
   }
-  for (const f of pending) if (f.url) triggerDownload(f.url, f.name);
+  for (const f of unsaved) {
+    if (f.url) {
+      triggerDownload(f.url, f.name);
+      f.saved = true;
+    }
+  }
+  renderReceived();
 }
 
 // --- Modals ---
