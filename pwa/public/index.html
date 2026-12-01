@@ -59,9 +59,12 @@
 <body>
 <div class="app">
   <div class="top">
-    <h1>📡 LocalSend</h1>
+    <div>
+      <h1>📡 LocalSend</h1>
+      <div id="self-label" style="font-size:.76rem;color:#94a3b8;margin-top:2px"></div>
+    </div>
     <div class="top-actions">
-      <button class="sm" onclick="openInstallQr()">Share QR cài App</button>
+      <button class="sm" onclick="openInstallQr()">Share App / QR</button>
       <button class="sm sec" onclick="openSettings()" title="Cài đặt tên & phòng">⚙️</button>
       <span class="pill" id="conn-pill">Đang nối...</span>
     </div>
@@ -135,7 +138,10 @@
   <div class="modal" style="text-align:left">
     <h3 style="margin:0 0 12px">⚙️ Cài đặt thiết bị</h3>
     <div class="label">Tên hiển thị với máy xung quanh</div>
-    <input type="text" id="my-name" style="width:100%;margin-bottom:14px" placeholder="Tên thiết bị...">
+    <div class="row" style="margin-bottom:14px">
+      <input type="text" id="my-name" placeholder="Tên thiết bị...">
+      <button class="sec" onclick="rerollFruitName()" title="Đổi tên trái cây ngẫu nhiên">🎲</button>
+    </div>
     <div class="label">Mã phòng (để trống = tự động cùng Wi-Fi)</div>
     <input type="text" id="room-input" style="width:100%;margin-bottom:14px" placeholder="Ví dụ: 1234">
     <div class="row">
@@ -246,7 +252,18 @@ async function pickSaveFolder() {
 }
 initStorageUI();
 
-// --- Device Identity & Persistent clientId (Never show self) ---
+// --- Device Identity (Random Fruit Name + Persistent clientId) ---
+const FRUITS = [
+  '🍎 Táo Đỏ', '🍊 Cam Ngọt', '🍋 Chanh Vàng', '🍉 Dưa Hấu',
+  '🍇 Nho Tím', '🍓 Dâu Tây', '🍑 Đào Tiên', '🥭 Xoài Chín',
+  '🍍 Dứa Thơm', '🥝 Kiwi Xanh', '🍒 Cherry', '🥑 Bơ Sáp',
+  '🍐 Lê Ngọt', '🍈 Dưa Lưới', '🥥 Dừa Xiêm', '🍌 Chuối Vàng',
+  '🫐 Việt Quất', '🍏 Táo Xanh'
+];
+function randomFruitName() {
+  const f = FRUITS[Math.floor(Math.random() * FRUITS.length)];
+  return `${f} ${Math.floor(10 + Math.random() * 90)}`;
+}
 function detectDevice() {
   const ua = navigator.userAgent;
   if (/iPhone/.test(ua)) return { type: 'phone', label: 'iPhone' };
@@ -263,9 +280,41 @@ if (!clientId) {
   localStorage.setItem('ls_client_id', clientId);
 }
 const nameInput = document.getElementById('my-name');
-nameInput.value = localStorage.getItem('ls_name') || `${dev.label} ${Math.floor(10 + Math.random() * 90)}`;
+let savedName = localStorage.getItem('ls_name');
+if (!savedName) {
+  savedName = randomFruitName();
+  localStorage.setItem('ls_name', savedName);
+}
+nameInput.value = savedName;
+function updateSelfLabel() {
+  document.getElementById('self-label').textContent = `Máy này: ${nameInput.value.trim()}`;
+}
+updateSelfLabel();
+function rerollFruitName() {
+  nameInput.value = randomFruitName();
+}
 let roomCode = new URLSearchParams(location.search).get('room') || localStorage.getItem('ls_room') || '';
 document.getElementById('room-input').value = roomCode;
+
+// --- Streaming CRC32 Checksum (zero extra RAM, works on 1GB+ files) ---
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+function crc32Update(crc, buf) {
+  const bytes = new Uint8Array(buf);
+  let c = crc >>> 0;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return c >>> 0;
+}
+function crc32Hex(crc) {
+  return ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0');
+}
 
 // --- Signaling WebSocket ---
 let ws = null;
@@ -290,7 +339,8 @@ function connectWS() {
   ws.onmessage = async (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.type === 'peers') {
-      renderPeers(msg.peers.filter((p) => p.id !== msg.selfId && p.clientId !== clientId));
+      const myName = nameInput.value.trim();
+      renderPeers(msg.peers.filter((p) => p.id !== msg.selfId && p.clientId !== clientId && !(p.name === myName && p.device === dev.type)));
     } else if (msg.type === 'offer') {
       await handleOffer(msg.from, msg.fromName, msg.sdp);
     } else if (msg.type === 'answer') {
@@ -461,16 +511,18 @@ async function sendFilesToPeer(peerId, peerName, files) {
         mime: f.type || 'application/octet-stream'
       }));
       let offset = 0;
+      let crc = 0xffffffff;
       while (offset < f.size) {
         if (dc.bufferedAmount > MAX_BUFFER) await waitBuffer(dc);
         const buf = await f.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
+        crc = crc32Update(crc, buf);
         dc.send(buf);
         offset += buf.byteLength;
         sentBytes += buf.byteLength;
         const pct = totalBytes > 0 ? Math.round((sentBytes / totalBytes) * 100) : 100;
         setProgress(`Đang gửi tới ${peerName} (${i + 1}/${files.length})`, `${f.name} (${fmtSize(f.size)})`, pct);
       }
-      dc.send(JSON.stringify({ type: 'file-end', index: i + 1 }));
+      dc.send(JSON.stringify({ type: 'file-end', index: i + 1, checksum: crc32Hex(crc) }));
     }
     dc.send(JSON.stringify({ type: 'batch-end' }));
     setProgress(`✓ Đã gửi xong ${files.length} file tới ${peerName}`, `Tổng dung lượng: ${fmtSize(totalBytes)}`, 100);
@@ -498,22 +550,26 @@ function onDataMessage(entry, data) {
   if (typeof data === 'string') {
     const m = JSON.parse(data);
     if (m.type === 'batch-start') {
-      entry.recv = { count: m.count, totalBytes: m.totalBytes, gotBytes: 0, cur: null, chunks: [] };
+      entry.recv = { count: m.count, totalBytes: m.totalBytes, gotBytes: 0, cur: null, chunks: [], crc: 0xffffffff };
       setProgress(`Đang nhận từ ${entry.peerName}...`, `${m.count} file (${fmtSize(m.totalBytes)})`, 0);
     } else if (m.type === 'file-start') {
-      if (!entry.recv) entry.recv = { count: m.count || 1, totalBytes: m.size, gotBytes: 0, cur: null, chunks: [] };
+      if (!entry.recv) entry.recv = { count: m.count || 1, totalBytes: m.size, gotBytes: 0, cur: null, chunks: [], crc: 0xffffffff };
       entry.recv.cur = m;
       entry.recv.chunks = [];
+      entry.recv.crc = 0xffffffff;
     } else if (m.type === 'file-end' && entry.recv && entry.recv.cur) {
       const meta = entry.recv.cur;
+      const actualCrc = crc32Hex(entry.recv.crc);
+      const checksumOk = !m.checksum || m.checksum === actualCrc;
       const blob = new Blob(entry.recv.chunks, { type: meta.mime });
       entry.recv.chunks = [];
-      saveReceivedFile(meta.name, meta.size, meta.mime, entry.peerName, blob);
+      saveReceivedFile(meta.name, meta.size, meta.mime, entry.peerName, blob, checksumOk, actualCrc);
     } else if (m.type === 'batch-end' && entry.recv) {
       setProgress(`✓ Đã nhận xong ${entry.recv.count} file từ ${entry.peerName}`, `Tổng dung lượng: ${fmtSize(entry.recv.totalBytes)}`, 100);
       entry.recv = null;
     }
   } else if (entry.recv && entry.recv.cur) {
+    entry.recv.crc = crc32Update(entry.recv.crc, data);
     entry.recv.chunks.push(data);
     entry.recv.gotBytes += data.byteLength;
     const pct = entry.recv.totalBytes > 0 ? Math.min(99, Math.round((entry.recv.gotBytes / entry.recv.totalBytes) * 100)) : 100;
@@ -534,13 +590,13 @@ function triggerDownload(url, name) {
   a.remove();
 }
 
-async function saveReceivedFile(name, size, mime, from, blob) {
-  const savedDirect = await writeToSelectedFolder(name, blob);
+async function saveReceivedFile(name, size, mime, from, blob, checksumOk, checksumHex) {
+  const savedDirect = checksumOk ? await writeToSelectedFolder(name, blob) : false;
   const url = savedDirect ? null : URL.createObjectURL(blob);
   const now = new Date().toLocaleTimeString('vi-VN');
-  receivedFiles.unshift({ name, size, mime, from, time: now, url, blob: savedDirect ? null : blob, savedDirect });
+  receivedFiles.unshift({ name, size, mime, from, time: now, url, blob: savedDirect ? null : blob, savedDirect, checksumOk, checksumHex });
   renderReceived();
-  if (!savedDirect && !isIOS) {
+  if (checksumOk && !savedDirect && !isIOS) {
     triggerDownload(url, name);
   }
 }
@@ -548,17 +604,19 @@ async function saveReceivedFile(name, size, mime, from, blob) {
 function renderReceived() {
   document.getElementById('recv-count').textContent = receivedFiles.length;
   const list = document.getElementById('recv-list');
-  const pending = receivedFiles.filter(f => !f.savedDirect);
+  const pending = receivedFiles.filter(f => !f.savedDirect && f.checksumOk);
   document.getElementById('share-all-btn').style.display = pending.length > 0 ? 'inline-block' : 'none';
   list.innerHTML = receivedFiles.map((f, i) => `
     <div class="file-item">
       <div style="min-width:0">
         <div style="word-break:break-all;font-weight:500">${esc(f.name)}</div>
-        <div class="fmeta">Từ ${esc(f.from)} · ${f.time} · ${fmtSize(f.size)}</div>
+        <div class="fmeta">Từ ${esc(f.from)} · ${f.time} · ${fmtSize(f.size)} · ${f.checksumOk ? `<span class="ok">✓ CRC ${f.checksumHex}</span>` : `<span style="color:#f87171">✗ Lỗi checksum</span>`}</div>
       </div>
-      ${f.savedDirect
-        ? `<span class="badge-saved">✓ Đã tự lưu</span>`
-        : `<button class="sm" onclick="downloadOne(${i})">Lưu</button>`}
+      ${!f.checksumOk
+        ? `<span style="font-size:.74rem;color:#f87171">Hỏng file</span>`
+        : f.savedDirect
+          ? `<span class="badge-saved">✓ Đã tự lưu</span>`
+          : `<button class="sm" onclick="downloadOne(${i})">Lưu</button>`}
     </div>
   `).join('');
 }
@@ -630,6 +688,7 @@ function closeSettings() {
 }
 function saveSettings() {
   roomCode = document.getElementById('room-input').value.trim().toUpperCase();
+  updateSelfLabel();
   sendJoin();
   closeSettings();
 }
