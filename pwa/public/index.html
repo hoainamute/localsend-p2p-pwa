@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="LocalSend">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<title>LocalSend P2P</title>
+<style>
+  * { box-sizing: border-box; font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif; }
+  body { margin: 0; background: #0f172a; color: #f8fafc; display: flex; justify-content: center; padding: max(16px, env(safe-area-inset-top)) 14px max(24px, env(safe-area-inset-bottom)); }
+  .app { width: 100%; max-width: 640px; }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+  h1 { margin: 0; font-size: 1.35rem; display: flex; align-items: center; gap: 8px; }
+  .pill { font-size: .75rem; padding: 4px 10px; border-radius: 99px; background: #1e293b; border: 1px solid #334155; color: #38bdf8; }
+  .pill.off { color: #f87171; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 16px; margin-bottom: 14px; }
+  .label { font-size: .74rem; color: #94a3b8; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  input[type=text] { flex: 1; min-width: 120px; background: #0f172a; border: 1px solid #475569; color: #fff; padding: 9px 11px; border-radius: 10px; font-size: .92rem; }
+  button { background: #3b82f6; color: #fff; border: none; padding: 9px 14px; border-radius: 10px; font-weight: 600; cursor: pointer; font-size: .88rem; }
+  button:hover { background: #2563eb; }
+  button.sec { background: #334155; }
+  button.sec:hover { background: #475569; }
+  button.sm { padding: 6px 10px; font-size: .8rem; border-radius: 8px; }
+  .install-bar { display: none; background: #172554; border: 1px solid #3b82f6; border-radius: 12px; padding: 10px 14px; margin-bottom: 14px; font-size: .86rem; align-items: center; justify-content: space-between; gap: 10px; }
+  .peers { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .peer { position: relative; background: #0f172a; border: 1.5px solid #334155; border-radius: 14px; padding: 16px 12px; text-align: center; cursor: pointer; transition: .15s; overflow: hidden; }
+  .peer:hover, .peer:active { border-color: #38bdf8; background: #0c1a30; }
+  .peer input[type=file] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0.001; cursor: pointer; font-size: 100px; }
+  .peer .ico { font-size: 2rem; margin-bottom: 6px; }
+  .peer .pname { font-weight: 600; font-size: .95rem; word-break: break-word; }
+  .peer .phint { font-size: .75rem; color: #38bdf8; margin-top: 4px; }
+  .empty { text-align: center; color: #94a3b8; padding: 22px 10px; font-size: .9rem; line-height: 1.5; }
+  .bar-wrap { height: 10px; background: #0f172a; border-radius: 99px; overflow: hidden; margin-top: 10px; }
+  .bar { height: 100%; width: 0%; background: #22c55e; transition: width .1s; }
+  .transfer { display: none; }
+  .file-list { max-height: 360px; overflow-y: auto; }
+  .file-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid #334155; font-size: .88rem; }
+  .file-item:last-child { border-bottom: none; }
+  .fmeta { color: #94a3b8; font-size: .76rem; margin-top: 2px; }
+  .modal-bg { display: none; position: fixed; inset: 0; background: rgba(2,6,23,.8); align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+  .modal { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 20px; width: 100%; max-width: 360px; text-align: center; }
+  #qr { background: #fff; padding: 12px; border-radius: 12px; width: fit-content; margin: 12px auto; }
+  .url { font-family: monospace; font-size: .82rem; color: #38bdf8; word-break: break-all; margin-bottom: 12px; }
+  .ok { color: #4ade80; }
+  .warn { color: #facc15; }
+  .err { color: #f87171; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="top">
+    <h1>📡 LocalSend P2P</h1>
+    <span class="pill" id="conn-pill">Đang kết nối...</span>
+  </div>
+
+  <div class="install-bar" id="install-bar">
+    <span id="install-text">Cài đặt ứng dụng lên màn hình chính để dùng như App</span>
+    <button class="sm" id="install-btn" style="display:none">Cài App</button>
+  </div>
+
+  <div class="card">
+    <div class="label">
+      <span>Thiết bị của bạn</span>
+      <span id="room-badge" style="color:#38bdf8">Wi-Fi nội bộ</span>
+    </div>
+    <div class="row">
+      <input type="text" id="my-name" placeholder="Tên thiết bị...">
+      <button class="sec" onclick="toggleQrCard()" id="qr-toggle-btn">Ẩn QR</button>
+    </div>
+  </div>
+
+  <div class="card" id="qr-card" style="text-align:center">
+    <div class="label">
+      <span>Quét mã QR để vào phòng & gửi file</span>
+      <button class="sm sec" onclick="openQrModal()">Đổi mã phòng</button>
+    </div>
+    <div id="qr-inline" style="background:#fff;padding:12px;border-radius:12px;width:fit-content;margin:6px auto 10px"></div>
+    <div class="url" id="qr-inline-url" style="margin-bottom:4px"></div>
+    <div style="font-size:.78rem;color:#94a3b8">Người khác quét mã này (cùng Wi-Fi) để gửi/nhận file trực tiếp 2 chiều</div>
+  </div>
+
+  <div class="card">
+    <div class="label">
+      <span>Thiết bị xung quanh (chạm để gửi file)</span>
+      <span id="peer-count">0 thiết bị</span>
+    </div>
+    <div id="peers" class="peers"></div>
+    <div id="peers-empty" class="empty">
+      Chưa thấy thiết bị nào khác trong cùng Wi-Fi.<br>
+      Mở trang web này trên điện thoại/máy tính còn lại (hoặc quét <b>Mã QR</b>) để gửi file trực tiếp 2 chiều.
+    </div>
+  </div>
+
+  <div class="card transfer" id="transfer-box">
+    <div class="label">
+      <span id="transfer-title">Đang truyền P2P...</span>
+      <span id="transfer-pct">0%</span>
+    </div>
+    <div id="transfer-detail" style="font-size:.88rem;color:#cbd5e1;word-break:break-all"></div>
+    <div class="bar-wrap"><div class="bar" id="bar"></div></div>
+  </div>
+
+  <div class="card">
+    <div class="label">
+      <span>File đã nhận (<span id="recv-count">0</span>)</span>
+      <div class="row" style="gap:6px">
+        <label style="font-size:.76rem;text-transform:none;display:flex;align-items:center;gap:4px;cursor:pointer">
+          <input type="checkbox" id="auto-dl" checked> Tự động lưu
+        </label>
+        <button class="sm sec" id="share-all-btn" style="display:none" onclick="shareAllIos()">Lưu tất cả</button>
+      </div>
+    </div>
+    <div id="recv-list" class="file-list">
+      <div class="empty" style="padding:14px 0">Chưa nhận file nào</div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="qr-modal" onclick="if(event.target===this)closeQrModal()">
+  <div class="modal">
+    <h3 style="margin:0 0 6px">Kết nối nhanh bằng QR / Mã phòng</h3>
+    <div style="font-size:.82rem;color:#94a3b8;margin-bottom:10px">Quét mã QR để mở App hoặc nhập cùng mã phòng nếu 2 máy khác dải IP</div>
+    <div id="qr"></div>
+    <div class="url" id="qr-url"></div>
+    <div class="row" style="margin-bottom:12px">
+      <input type="text" id="room-input" placeholder="Mã phòng (để trống = cùng Wi-Fi)">
+      <button onclick="applyRoom()">Vào</button>
+    </div>
+    <button class="sec" style="width:100%" onclick="closeQrModal()">Đóng</button>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+// --- PWA Registration & Install Prompt ---
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+const isStandalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+let deferredPrompt = null;
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredPrompt = e;
+  if (!isStandalone) {
+    document.getElementById('install-bar').style.display = 'flex';
+    document.getElementById('install-btn').style.display = 'inline-block';
+  }
+});
+document.getElementById('install-btn').addEventListener('click', async () => {
+  if (!deferredPrompt) return;
+  deferredPrompt.prompt();
+  await deferredPrompt.userChoice;
+  deferredPrompt = null;
+  document.getElementById('install-bar').style.display = 'none';
+});
+if (isIOS && !isStandalone) {
+  document.getElementById('install-bar').style.display = 'flex';
+  document.getElementById('install-text').innerHTML = '📱 <b>Cài lên iPhone:</b> bấm nút <b>Chia sẻ (↑)</b> ở dưới Safari ➔ <b>Thêm vào MH chính</b>';
+}
+if (isIOS) document.getElementById('auto-dl').checked = false;
+
+// --- Device Identity & Room ---
+function detectDevice() {
+  const ua = navigator.userAgent;
+  if (/iPhone/.test(ua)) return { type: 'phone', label: 'iPhone' };
+  if (/iPad/.test(ua)) return { type: 'tablet', label: 'iPad' };
+  if (/Android/.test(ua)) return { type: 'phone', label: 'Android' };
+  if (/Windows/.test(ua)) return { type: 'pc', label: 'Windows PC' };
+  if (/Mac/.test(ua)) return { type: 'pc', label: 'Mac' };
+  return { type: 'pc', label: 'Thiết bị' };
+}
+const dev = detectDevice();
+const nameInput = document.getElementById('my-name');
+nameInput.value = localStorage.getItem('ls_name') || `${dev.label} ${Math.floor(10 + Math.random() * 90)}`;
+let roomCode = new URLSearchParams(location.search).get('room') || '';
+document.getElementById('room-input').value = roomCode;
+
+function updateRoomBadge() {
+  document.getElementById('room-badge').textContent = roomCode ? `Phòng: ${roomCode}` : 'Tự động (Cùng Wi-Fi)';
+}
+updateRoomBadge();
+
+// --- Signaling WebSocket ---
+let ws = null;
+let myId = null;
+const conns = new Map(); // peerId -> { pc, dc, readyPromise, resolveReady, recv }
+const receivedFiles = [];
+
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${proto}//${location.host}/ws`);
+  const pill = document.getElementById('conn-pill');
+
+  ws.onopen = () => {
+    pill.textContent = '● Trực tuyến';
+    pill.classList.remove('off');
+    sendJoin();
+  };
+  ws.onclose = () => {
+    pill.textContent = '○ Mất kết nối...';
+    pill.classList.add('off');
+    setTimeout(connectWS, 2000);
+  };
+  ws.onmessage = async (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'peers') {
+      myId = msg.selfId;
+      renderPeers(msg.peers);
+    } else if (msg.type === 'offer') {
+      await handleOffer(msg.from, msg.fromName, msg.sdp);
+    } else if (msg.type === 'answer') {
+      const c = conns.get(msg.from);
+      if (c) await c.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+    } else if (msg.type === 'ice') {
+      const c = conns.get(msg.from);
+      if (c && msg.candidate) {
+        try { await c.pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch {}
+      }
+    }
+  };
+}
+
+function sendWS(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+}
+
+function sendJoin() {
+  localStorage.setItem('ls_name', nameInput.value.trim() || dev.label);
+  sendWS({ type: 'join', name: nameInput.value.trim() || dev.label, device: dev.type, roomCode });
+}
+nameInput.addEventListener('change', sendJoin);
+
+// --- Render Peers ---
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtSize(n) {
+  for (const u of ['B', 'KB', 'MB', 'GB']) {
+    if (n < 1024) return u === 'B' ? `${n} B` : `${n.toFixed(1)} ${u}`;
+    n /= 1024;
+  }
+  return `${n.toFixed(1)} TB`;
+}
+
+function renderPeers(peers) {
+  const el = document.getElementById('peers');
+  const empty = document.getElementById('peers-empty');
+  document.getElementById('peer-count').textContent = `${peers.length} thiết bị`;
+  if (!peers.length) {
+    el.innerHTML = '';
+    empty.style.display = 'block';
+    return;
+  }
+  empty.style.display = 'none';
+  el.innerHTML = '';
+  for (const p of peers) {
+    const card = document.createElement('div');
+    card.className = 'peer';
+    const ico = p.device === 'pc' ? '💻' : (p.device === 'tablet' ? '📱' : '📱');
+    card.innerHTML = `<div class="ico">${ico}</div><div class="pname">${esc(p.name)}</div><div class="phint">Chạm để gửi file</div>`;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.addEventListener('change', () => {
+      if (input.files && input.files.length) {
+        const list = Array.from(input.files);
+        input.value = '';
+        sendFilesToPeer(p.id, p.name, list);
+      }
+    });
+    card.appendChild(input);
+    el.appendChild(card);
+  }
+}
+
+// --- WebRTC P2P Connection ---
+const RTC_CFG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+
+function createPeerConn(peerId, peerName, initiator) {
+  const existing = conns.get(peerId);
+  if (existing && existing.dc && existing.dc.readyState === 'open') return existing;
+  if (existing) { try { existing.pc.close(); } catch {} }
+
+  const pc = new RTCPeerConnection(RTC_CFG);
+  let resolveReady;
+  const readyPromise = new Promise((r) => (resolveReady = r));
+  const entry = { pc, dc: null, peerName, readyPromise, resolveReady, recv: null };
+  conns.set(peerId, entry);
+
+  pc.onicecandidate = (e) => {
+    if (e.candidate) sendWS({ type: 'ice', to: peerId, candidate: e.candidate });
+  };
+  pc.onconnectionstatechange = () => {
+    if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) {
+      if (conns.get(peerId) === entry) conns.delete(peerId);
+    }
+  };
+
+  if (initiator) {
+    const dc = pc.createDataChannel('files', { ordered: true });
+    setupDataChannel(entry, dc);
+  } else {
+    pc.ondatachannel = (e) => setupDataChannel(entry, e.channel);
+  }
+  return entry;
+}
+
+function setupDataChannel(entry, dc) {
+  entry.dc = dc;
+  dc.binaryType = 'arraybuffer';
+  dc.bufferedAmountLowThreshold = 262144;
+  dc.onopen = () => entry.resolveReady(dc);
+  dc.onmessage = (e) => onDataMessage(entry, e.data);
+}
+
+async function handleOffer(fromId, fromName, sdp) {
+  const entry = createPeerConn(fromId, fromName, false);
+  await entry.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+  const answer = await entry.pc.createAnswer();
+  await entry.pc.setLocalDescription(answer);
+  sendWS({ type: 'answer', to: fromId, sdp: entry.pc.localDescription });
+}
+
+async function ensureChannel(peerId, peerName) {
+  const entry = createPeerConn(peerId, peerName, true);
+  if (entry.dc && entry.dc.readyState === 'open') return entry.dc;
+  const offer = await entry.pc.createOffer();
+  await entry.pc.setLocalDescription(offer);
+  sendWS({ type: 'offer', to: peerId, sdp: entry.pc.localDescription });
+  return await Promise.race([
+    entry.readyPromise,
+    new Promise((_, rej) => setTimeout(() => rej(new Error('Không thể kết nối P2P (kiểm tra 2 máy cùng Wi-Fi)')), 15000))
+  ]);
+}
+
+// --- Transfer UI ---
+function setProgress(title, detail, pct) {
+  const box = document.getElementById('transfer-box');
+  box.style.display = 'block';
+  document.getElementById('transfer-title').textContent = title;
+  document.getElementById('transfer-detail').textContent = detail;
+  document.getElementById('transfer-pct').textContent = `${pct}%`;
+  document.getElementById('bar').style.width = `${pct}%`;
+}
+
+// --- Sender ---
+const CHUNK_SIZE = 65536;
+const MAX_BUFFER = 1048576;
+
+function waitBuffer(dc) {
+  return new Promise((resolve) => {
+    const handler = () => {
+      dc.removeEventListener('bufferedamountlow', handler);
+      resolve();
+    };
+    dc.addEventListener('bufferedamountlow', handler);
+  });
+}
+
+async function sendFilesToPeer(peerId, peerName, files) {
+  try {
+    setProgress(`Đang kết nối P2P tới ${peerName}...`, `Chuẩn bị gửi ${files.length} file`, 0);
+    const dc = await ensureChannel(peerId, peerName);
+    const totalBytes = files.reduce((s, f) => s + f.size, 0);
+    let sentBytes = 0;
+
+    dc.send(JSON.stringify({ type: 'batch-start', count: files.length, totalBytes }));
+
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      dc.send(JSON.stringify({
+        type: 'file-start',
+        index: i + 1,
+        count: files.length,
+        name: f.name || `file_${Date.now()}`,
+        size: f.size,
+        mime: f.type || 'application/octet-stream'
+      }));
+
+      let offset = 0;
+      while (offset < f.size) {
+        if (dc.bufferedAmount > MAX_BUFFER) await waitBuffer(dc);
+        const slice = f.slice(offset, offset + CHUNK_SIZE);
+        const buf = await slice.arrayBuffer();
+        dc.send(buf);
+        offset += buf.byteLength;
+        sentBytes += buf.byteLength;
+        const pct = totalBytes > 0 ? Math.round((sentBytes / totalBytes) * 100) : 100;
+        setProgress(`Đang gửi tới ${peerName} (${i + 1}/${files.length})`, `${f.name} (${fmtSize(f.size)})`, pct);
+      }
+      dc.send(JSON.stringify({ type: 'file-end', index: i + 1 }));
+    }
+    dc.send(JSON.stringify({ type: 'batch-end' }));
+    setProgress(`✓ Đã gửi xong ${files.length} file tới ${peerName}`, `Tổng dung lượng: ${fmtSize(totalBytes)}`, 100);
+  } catch (err) {
+    setProgress('Lỗi gửi file', err.message || String(err), 0);
+  }
+}
+
+// --- Receiver ---
+function onDataMessage(entry, data) {
+  if (typeof data === 'string') {
+    const m = JSON.parse(data);
+    if (m.type === 'batch-start') {
+      entry.recv = { count: m.count, totalBytes: m.totalBytes, gotBytes: 0, cur: null, chunks: [] };
+      setProgress(`Đang nhận từ ${entry.peerName}...`, `${m.count} file (${fmtSize(m.totalBytes)})`, 0);
+    } else if (m.type === 'file-start') {
+      if (!entry.recv) entry.recv = { count: m.count || 1, totalBytes: m.size, gotBytes: 0, cur: null, chunks: [] };
+      entry.recv.cur = m;
+      entry.recv.chunks = [];
+    } else if (m.type === 'file-end' && entry.recv && entry.recv.cur) {
+      const meta = entry.recv.cur;
+      const blob = new Blob(entry.recv.chunks, { type: meta.mime });
+      entry.recv.chunks = [];
+      saveReceivedFile(meta.name, meta.size, meta.mime, entry.peerName, blob);
+    } else if (m.type === 'batch-end' && entry.recv) {
+      setProgress(`✓ Đã nhận xong ${entry.recv.count} file từ ${entry.peerName}`, `Tổng dung lượng: ${fmtSize(entry.recv.totalBytes)}`, 100);
+      entry.recv = null;
+    }
+  } else if (entry.recv && entry.recv.cur) {
+    entry.recv.chunks.push(data);
+    entry.recv.gotBytes += data.byteLength;
+    const pct = entry.recv.totalBytes > 0 ? Math.min(99, Math.round((entry.recv.gotBytes / entry.recv.totalBytes) * 100)) : 100;
+    setProgress(
+      `Đang nhận từ ${entry.peerName} (${entry.recv.cur.index}/${entry.recv.count})`,
+      `${entry.recv.cur.name} (${fmtSize(entry.recv.cur.size)})`,
+      pct
+    );
+  }
+}
+
+function triggerDownload(url, name) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+function saveReceivedFile(name, size, mime, from, blob) {
+  const url = URL.createObjectURL(blob);
+  const now = new Date().toLocaleTimeString('vi-VN');
+  const item = { name, size, mime, from, time: now, url, blob };
+  receivedFiles.unshift(item);
+  renderReceived();
+  if (document.getElementById('auto-dl').checked) {
+    triggerDownload(url, name);
+  }
+}
+
+function renderReceived() {
+  document.getElementById('recv-count').textContent = receivedFiles.length;
+  const list = document.getElementById('recv-list');
+  const shareAllBtn = document.getElementById('share-all-btn');
+  shareAllBtn.style.display = receivedFiles.length > 0 ? 'inline-block' : 'none';
+  list.innerHTML = receivedFiles.map((f, i) => `
+    <div class="file-item">
+      <div style="min-width:0">
+        <div style="word-break:break-all;font-weight:500">${esc(f.name)}</div>
+        <div class="fmeta">Từ ${esc(f.from)} · ${f.time} · ${fmtSize(f.size)}</div>
+      </div>
+      <button class="sm" onclick="downloadOne(${i})">Lưu</button>
+    </div>
+  `).join('');
+}
+
+async function downloadOne(idx) {
+  const item = receivedFiles[idx];
+  if (!item) return;
+  if (isIOS && navigator.canShare) {
+    const file = new File([item.blob], item.name, { type: item.mime });
+    if (navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file] }); return; } catch {}
+    }
+  }
+  triggerDownload(item.url, item.name);
+}
+
+async function shareAllIos() {
+  if (navigator.canShare) {
+    const files = receivedFiles.slice(0, 50).map(f => new File([f.blob], f.name, { type: f.mime }));
+    if (navigator.canShare({ files })) {
+      try { await navigator.share({ files }); return; } catch {}
+    }
+  }
+  for (const f of receivedFiles) triggerDownload(f.url, f.name);
+}
+
+// --- QR / Room ---
+function getShareUrl() {
+  return roomCode ? `${location.origin}/?room=${encodeURIComponent(roomCode)}` : location.origin;
+}
+function renderInlineQr() {
+  const url = getShareUrl();
+  document.getElementById('qr-inline-url').textContent = url;
+  const q = document.getElementById('qr-inline');
+  q.innerHTML = '';
+  if (window.QRCode) new QRCode(q, { text: url, width: 170, height: 170 });
+}
+function toggleQrCard() {
+  const card = document.getElementById('qr-card');
+  const btn = document.getElementById('qr-toggle-btn');
+  const hidden = card.style.display === 'none';
+  card.style.display = hidden ? 'block' : 'none';
+  btn.textContent = hidden ? 'Ẩn QR' : 'Hiện QR';
+}
+function openQrModal() {
+  const url = getShareUrl();
+  document.getElementById('qr-url').textContent = url;
+  const q = document.getElementById('qr');
+  q.innerHTML = '';
+  if (window.QRCode) new QRCode(q, { text: url, width: 190, height: 190 });
+  document.getElementById('qr-modal').style.display = 'flex';
+}
+function closeQrModal() {
+  document.getElementById('qr-modal').style.display = 'none';
+}
+function applyRoom() {
+  roomCode = document.getElementById('room-input').value.trim().toUpperCase();
+  updateRoomBadge();
+  sendJoin();
+  renderInlineQr();
+  closeQrModal();
+}
+
+renderInlineQr();
+connectWS();
+</script>
+</body>
+</html>

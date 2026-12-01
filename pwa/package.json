@@ -1,0 +1,13 @@
+{
+  "name": "localsend-p2p-pwa",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zero-dependency 2-way Local Wi-Fi P2P File Sharing PWA",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node server.js --self-test"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
