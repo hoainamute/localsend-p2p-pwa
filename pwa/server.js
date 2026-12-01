@@ -8,6 +8,16 @@ const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
+function computeBuildVersion() {
+  const hash = crypto.createHash('sha1');
+  for (const f of ['index.html', 'sw.js', 'manifest.json']) {
+    const p = path.join(PUBLIC_DIR, f);
+    if (fs.existsSync(p)) hash.update(fs.readFileSync(p));
+  }
+  return hash.digest('hex').slice(0, 10);
+}
+const BUILD_VERSION = computeBuildVersion();
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.json': 'application/manifest+json; charset=utf-8',
@@ -83,12 +93,31 @@ function createServer() {
   }
 
   function broadcastRoom(room) {
-    const list = roomPeers(room);
     const ids = rooms.get(room);
     if (!ids) return;
+    // Deduplicate peers by clientId so a refreshed tab on the same device never shows up as a ghost peer
+    const byClient = new Map();
     for (const id of ids) {
       const p = peers.get(id);
-      if (p) p.send({ type: 'peers', selfId: p.id, room, peers: list.filter((x) => x.id !== id) });
+      if (p) byClient.set(p.clientId || p.id, p);
+    }
+    const list = [...byClient.values()].map((p) => ({
+      id: p.id,
+      clientId: p.clientId || p.id,
+      name: p.name,
+      device: p.device,
+    }));
+    for (const id of ids) {
+      const p = peers.get(id);
+      if (p) {
+        const myKey = p.clientId || p.id;
+        p.send({
+          type: 'peers',
+          selfId: p.id,
+          room,
+          peers: list.filter((x) => x.id !== id && x.clientId !== myKey),
+        });
+      }
     }
   }
 
@@ -116,7 +145,16 @@ function createServer() {
     const urlPath = (req.url || '/').split('?')[0];
     if (urlPath === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ ok: true, peers: peers.size }));
+      return res.end(JSON.stringify({ ok: true, peers: peers.size, version: BUILD_VERSION }));
+    }
+    if (urlPath === '/sw.js') {
+      const swPath = path.join(PUBLIC_DIR, 'sw.js');
+      const body = fs.readFileSync(swPath, 'utf8').replace('__BUILD_VERSION__', BUILD_VERSION);
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+      });
+      return res.end(body);
     }
     const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
     const filePath = path.resolve(PUBLIC_DIR, rel);
@@ -127,7 +165,7 @@ function createServer() {
     const ext = path.extname(filePath);
     res.writeHead(200, {
       'Content-Type': MIME[ext] || 'application/octet-stream',
-      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+      'Cache-Control': ext === '.html' || ext === '.json' ? 'no-cache, no-store, must-revalidate' : 'public, max-age=3600',
     });
     fs.createReadStream(filePath).pipe(res);
   });
@@ -204,6 +242,7 @@ function createServer() {
         }
 
         if (msg.type === 'join') {
+          peer.clientId = String(msg.clientId || '').trim().slice(0, 32) || peer.id;
           peer.name = String(msg.name || 'Thiết bị').slice(0, 40);
           peer.device = String(msg.device || 'phone').slice(0, 16);
           const code = String(msg.roomCode || '').trim().toUpperCase().slice(0, 12);
