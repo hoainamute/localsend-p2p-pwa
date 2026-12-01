@@ -329,8 +329,11 @@ function crc32Hex(crc) {
   return ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0');
 }
 
-// --- Signaling WebSocket ---
+// --- Signaling WebSocket (Keep-Alive + Instant Resume + Wake Lock) ---
 let ws = null;
+let wsKeepAlive = null;
+let reconnectTimer = null;
+let wakeLock = null;
 const conns = new Map();
 const receivedFiles = [];
 const pendingReqs = new Map(); // reqId -> { resolve, reject, timer }
@@ -338,7 +341,18 @@ const incomingQueue = [];
 let activeIncoming = null;
 const acceptedSenders = new Set(); // peerIds authorized to send files
 
+async function requestWakeLock() {
+  if (!('wakeLock' in navigator) || document.hidden) return;
+  try {
+    if (!wakeLock || wakeLock.released) {
+      wakeLock = await navigator.wakeLock.request('screen');
+    }
+  } catch {}
+}
+
 function connectWS() {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+  clearTimeout(reconnectTimer);
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(`${proto}//${location.host}/ws`);
   const pill = document.getElementById('conn-pill');
@@ -347,14 +361,24 @@ function connectWS() {
     pill.textContent = '● Trực tuyến';
     pill.classList.remove('off');
     sendJoin();
+    requestWakeLock();
+    clearInterval(wsKeepAlive);
+    wsKeepAlive = setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) sendWS({ type: 'ping' });
+    }, 20000);
   };
   ws.onclose = () => {
-    pill.textContent = '○ Mất kết nối';
+    clearInterval(wsKeepAlive);
+    pill.textContent = '○ Đang nối lại...';
     pill.classList.add('off');
-    setTimeout(connectWS, 2000);
+    reconnectTimer = setTimeout(connectWS, 1500);
+  };
+  ws.onerror = () => {
+    try { ws.close(); } catch {}
   };
   ws.onmessage = async (ev) => {
     const msg = JSON.parse(ev.data);
+    if (msg.type === 'pong') return;
     if (msg.type === 'peers') {
       const myName = nameInput.value.trim();
       renderPeers(msg.peers.filter((p) => p.id !== msg.selfId && p.clientId !== clientId && !(p.name === myName && p.device === dev.type)));
@@ -382,6 +406,18 @@ function connectWS() {
     }
   };
 }
+
+function resumeConnection() {
+  if (!document.hidden) {
+    requestWakeLock();
+    if (!ws || ws.readyState !== WebSocket.OPEN) connectWS();
+    else sendWS({ type: 'ping' });
+  }
+}
+document.addEventListener('visibilitychange', resumeConnection);
+window.addEventListener('pageshow', resumeConnection);
+window.addEventListener('focus', resumeConnection);
+window.addEventListener('online', resumeConnection);
 
 function showNextIncomingReq() {
   if (activeIncoming || !incomingQueue.length) return;

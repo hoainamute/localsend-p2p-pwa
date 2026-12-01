@@ -268,7 +268,9 @@ function createServer() {
           continue;
         }
 
-        if (msg.type === 'join') {
+        if (msg.type === 'ping') {
+          peer.send({ type: 'pong' });
+        } else if (msg.type === 'join') {
           peer.clientId = String(msg.clientId || '').trim().slice(0, 32) || null;
           peer.name = String(msg.name || 'Thiết bị').slice(0, 40);
           peer.device = String(msg.device || 'phone').slice(0, 16);
