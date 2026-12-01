@@ -600,18 +600,36 @@ function setProgress(title, detail, pct) {
   document.getElementById('bar').style.width = `${pct}%`;
 }
 
-// --- Sender ---
-const CHUNK_SIZE = 65536;
-const MAX_BUFFER = 1048576;
+// --- Sender (16KB RFC-safe chunks + deadlock-proof backpressure) ---
+const CHUNK_SIZE = 16384;
+const MAX_BUFFER = 524288;
 
 function waitBuffer(dc) {
-  return new Promise((resolve) => {
-    const handler = () => {
-      dc.removeEventListener('bufferedamountlow', handler);
-      resolve();
+  if (dc.readyState !== 'open') return Promise.reject(new Error('Kết nối P2P đã bị ngắt giữa chừng'));
+  if (dc.bufferedAmount <= dc.bufferedAmountLowThreshold) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const done = () => {
+      clearInterval(poll);
+      dc.removeEventListener('bufferedamountlow', onLow);
+      dc.removeEventListener('close', onClose);
+      dc.removeEventListener('error', onClose);
     };
-    dc.addEventListener('bufferedamountlow', handler);
+    const onLow = () => { done(); resolve(); };
+    const onClose = () => { done(); reject(new Error('Kết nối P2P đã bị ngắt giữa chừng')); };
+    const poll = setInterval(() => {
+      if (dc.readyState !== 'open') onClose();
+      else if (dc.bufferedAmount <= dc.bufferedAmountLowThreshold) onLow();
+    }, 100);
+    dc.addEventListener('bufferedamountlow', onLow);
+    dc.addEventListener('close', onClose);
+    dc.addEventListener('error', onClose);
   });
+}
+
+async function sendSafe(dc, payload) {
+  if (dc.readyState !== 'open') throw new Error('Kết nối P2P đã bị ngắt giữa chừng');
+  if (dc.bufferedAmount > MAX_BUFFER) await waitBuffer(dc);
+  dc.send(payload);
 }
 
 async function sendFilesToPeer(peerId, peerClientId, peerName, files) {
@@ -627,14 +645,15 @@ async function sendFilesToPeer(peerId, peerClientId, peerName, files) {
 
     setProgress(`Đang kết nối P2P tới ${peerName}...`, `Chuẩn bị gửi ${files.length} file`, 0);
     const dc = await ensureChannel(livePeerId, peerName);
+    dc.bufferedAmountLowThreshold = 131072;
     let sentBytes = 0;
     const startedAt = Date.now();
     let lastUi = 0;
 
-    dc.send(JSON.stringify({ type: 'batch-start', count: files.length, totalBytes }));
+    await sendSafe(dc, JSON.stringify({ type: 'batch-start', count: files.length, totalBytes }));
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
-      dc.send(JSON.stringify({
+      await sendSafe(dc, JSON.stringify({
         type: 'file-start',
         index: i + 1,
         count: files.length,
@@ -648,7 +667,7 @@ async function sendFilesToPeer(peerId, peerClientId, peerName, files) {
         if (dc.bufferedAmount > MAX_BUFFER) await waitBuffer(dc);
         const buf = await f.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
         crc = crc32Update(crc, buf);
-        dc.send(buf);
+        await sendSafe(dc, buf);
         offset += buf.byteLength;
         sentBytes += buf.byteLength;
         const now = Date.now();
@@ -666,16 +685,18 @@ async function sendFilesToPeer(peerId, peerClientId, peerName, files) {
           );
         }
       }
-      dc.send(JSON.stringify({ type: 'file-end', index: i + 1, checksum: crc32Hex(crc) }));
+      await sendSafe(dc, JSON.stringify({ type: 'file-end', index: i + 1, checksum: crc32Hex(crc) }));
     }
-    dc.send(JSON.stringify({ type: 'batch-end' }));
+    await sendSafe(dc, JSON.stringify({ type: 'batch-end' }));
     setProgress(`✓ Đã gửi xong ${files.length} file tới ${peerName}`, `Tổng dung lượng: ${fmtSize(totalBytes)}`, 100);
   } catch (err) {
     setProgress('Lỗi gửi file', err.message || String(err), 0);
   }
 }
 
-// --- Receiver & Direct Folder Auto-Save ---
+// --- Receiver & Sequential Direct Folder Auto-Save ---
+let saveQueue = Promise.resolve();
+
 async function writeToSelectedFolder(name, blob) {
   if (!saveDirHandle) return false;
   try {
@@ -694,10 +715,10 @@ function onDataMessage(entry, data) {
   if (typeof data === 'string') {
     const m = JSON.parse(data);
     if (m.type === 'batch-start') {
-      entry.recv = { count: m.count, totalBytes: m.totalBytes, gotBytes: 0, cur: null, chunks: [], crc: 0xffffffff };
+      entry.recv = { count: m.count, totalBytes: m.totalBytes, gotBytes: 0, cur: null, chunks: [], crc: 0xffffffff, lastUi: 0, startedAt: Date.now() };
       setProgress(`Đang nhận từ ${entry.peerName}...`, `${m.count} file (${fmtSize(m.totalBytes)})`, 0);
     } else if (m.type === 'file-start') {
-      if (!entry.recv) entry.recv = { count: m.count || 1, totalBytes: m.size, gotBytes: 0, cur: null, chunks: [], crc: 0xffffffff };
+      if (!entry.recv) entry.recv = { count: m.count || 1, totalBytes: m.size, gotBytes: 0, cur: null, chunks: [], crc: 0xffffffff, lastUi: 0, startedAt: Date.now() };
       entry.recv.cur = m;
       entry.recv.chunks = [];
       entry.recv.crc = 0xffffffff;
@@ -707,21 +728,31 @@ function onDataMessage(entry, data) {
       const checksumOk = !m.checksum || m.checksum === actualCrc;
       const blob = new Blob(entry.recv.chunks, { type: meta.mime });
       entry.recv.chunks = [];
-      saveReceivedFile(meta.name, meta.size, meta.mime, entry.peerName, blob, checksumOk, actualCrc);
+      saveQueue = saveQueue.then(() => saveReceivedFile(meta.name, meta.size, meta.mime, entry.peerName, blob, checksumOk, actualCrc));
     } else if (m.type === 'batch-end' && entry.recv) {
-      setProgress(`✓ Đã nhận xong ${entry.recv.count} file từ ${entry.peerName}`, `Tổng dung lượng: ${fmtSize(entry.recv.totalBytes)}`, 100);
+      const doneCount = entry.recv.count;
+      const doneBytes = entry.recv.totalBytes;
       entry.recv = null;
+      saveQueue = saveQueue.then(() => {
+        setProgress(`✓ Đã nhận xong ${doneCount} file từ ${entry.peerName}`, `Tổng dung lượng: ${fmtSize(doneBytes)}`, 100);
+      });
     }
   } else if (entry.recv && entry.recv.cur) {
     entry.recv.crc = crc32Update(entry.recv.crc, data);
     entry.recv.chunks.push(data);
     entry.recv.gotBytes += data.byteLength;
-    const pct = entry.recv.totalBytes > 0 ? Math.min(99, Math.round((entry.recv.gotBytes / entry.recv.totalBytes) * 100)) : 100;
-    setProgress(
-      `Đang nhận từ ${entry.peerName} (${entry.recv.cur.index}/${entry.recv.count})`,
-      `${entry.recv.cur.name} (${fmtSize(entry.recv.cur.size)})`,
-      pct
-    );
+    const now = Date.now();
+    if (now - entry.recv.lastUi > 150) {
+      entry.recv.lastUi = now;
+      const pct = entry.recv.totalBytes > 0 ? Math.min(99, Math.round((entry.recv.gotBytes / entry.recv.totalBytes) * 100)) : 100;
+      const elapsed = Math.max(0.2, (now - entry.recv.startedAt) / 1000);
+      const speed = entry.recv.gotBytes / elapsed;
+      setProgress(
+        `Đang nhận từ ${entry.peerName} (${entry.recv.cur.index}/${entry.recv.count})`,
+        `${entry.recv.cur.name} · ${fmtSize(speed)}/s`,
+        pct
+      );
+    }
   }
 }
 
@@ -753,7 +784,8 @@ function renderReceived() {
   const shareBtn = document.getElementById('share-all-btn');
   shareBtn.style.display = unsaved.length > 0 ? 'inline-block' : 'none';
   shareBtn.textContent = `Lưu tất cả (${unsaved.length})`;
-  list.innerHTML = receivedFiles.map((f, i) => `
+  const visible = receivedFiles.slice(0, 150);
+  list.innerHTML = visible.map((f, i) => `
     <div class="file-item" style="${f.saved ? 'opacity:.72' : ''}">
       <div style="min-width:0">
         <div style="word-break:break-all;font-weight:500">${esc(f.name)}</div>
