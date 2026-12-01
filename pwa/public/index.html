@@ -133,6 +133,19 @@
   </div>
 </div>
 
+<!-- Modal Xác nhận nhận file (Accept / Decline) -->
+<div class="modal-bg" id="req-modal">
+  <div class="modal" style="text-align:left">
+    <h3 style="margin:0 0 8px">📥 Yêu cầu gửi file</h3>
+    <div id="req-info" style="font-size:.9rem;color:#e2e8f0;margin-bottom:8px;line-height:1.45"></div>
+    <div id="req-files" style="font-size:.8rem;color:#94a3b8;background:#0f172a;padding:8px 10px;border-radius:10px;margin-bottom:14px;word-break:break-all;max-height:110px;overflow-y:auto"></div>
+    <div class="row">
+      <button style="flex:1;background:#22c55e" onclick="respondTransfer(true)">✓ Chấp nhận</button>
+      <button class="sec" style="flex:1;background:#ef4444" onclick="respondTransfer(false)">✕ Từ chối</button>
+    </div>
+  </div>
+</div>
+
 <!-- Modal Cài đặt (Tên thiết bị & Mã phòng) -->
 <div class="modal-bg" id="settings-modal" onclick="if(event.target===this)closeSettings()">
   <div class="modal" style="text-align:left">
@@ -320,6 +333,10 @@ function crc32Hex(crc) {
 let ws = null;
 const conns = new Map();
 const receivedFiles = [];
+const pendingReqs = new Map(); // reqId -> { resolve, reject, timer }
+const incomingQueue = [];
+let activeIncoming = null;
+const acceptedSenders = new Set(); // peerIds authorized to send files
 
 function connectWS() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -341,7 +358,18 @@ function connectWS() {
     if (msg.type === 'peers') {
       const myName = nameInput.value.trim();
       renderPeers(msg.peers.filter((p) => p.id !== msg.selfId && p.clientId !== clientId && !(p.name === myName && p.device === dev.type)));
+    } else if (msg.type === 'transfer-req') {
+      incomingQueue.push(msg);
+      showNextIncomingReq();
+    } else if (msg.type === 'transfer-res') {
+      const p = pendingReqs.get(msg.reqId);
+      if (p) {
+        clearTimeout(p.timer);
+        pendingReqs.delete(msg.reqId);
+        p.resolve(Boolean(msg.accepted));
+      }
     } else if (msg.type === 'offer') {
+      if (!acceptedSenders.has(msg.from)) return;
       await handleOffer(msg.from, msg.fromName, msg.sdp);
     } else if (msg.type === 'answer') {
       const c = conns.get(msg.from);
@@ -353,6 +381,41 @@ function connectWS() {
       }
     }
   };
+}
+
+function showNextIncomingReq() {
+  if (activeIncoming || !incomingQueue.length) return;
+  activeIncoming = incomingQueue.shift();
+  const m = activeIncoming;
+  document.getElementById('req-info').innerHTML =
+    `<b>${esc(m.fromName || 'Thiết bị')}</b> muốn gửi <b>${m.count} file</b> (${fmtSize(m.totalBytes || 0)}) cho bạn.`;
+  const names = Array.isArray(m.previewNames) ? m.previewNames : [];
+  const more = m.count > names.length ? `\n... và ${m.count - names.length} file khác` : '';
+  document.getElementById('req-files').textContent = names.join('\n') + more;
+  document.getElementById('req-modal').style.display = 'flex';
+}
+
+function respondTransfer(accepted) {
+  if (!activeIncoming) return;
+  const m = activeIncoming;
+  activeIncoming = null;
+  document.getElementById('req-modal').style.display = 'none';
+  if (accepted) acceptedSenders.add(m.from);
+  sendWS({ type: 'transfer-res', to: m.from, reqId: m.reqId, accepted });
+  showNextIncomingReq();
+}
+
+function requestTransferApproval(peerId, peerName, files, totalBytes) {
+  const reqId = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const previewNames = files.slice(0, 5).map(f => f.name || 'file');
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingReqs.delete(reqId);
+      reject(new Error(`${peerName} không phản hồi yêu cầu (quá 60 giây)`));
+    }, 60000);
+    pendingReqs.set(reqId, { resolve, reject, timer });
+    sendWS({ type: 'transfer-req', to: peerId, reqId, count: files.length, totalBytes, previewNames });
+  });
 }
 
 function sendWS(obj) {
@@ -494,9 +557,16 @@ function waitBuffer(dc) {
 
 async function sendFilesToPeer(peerId, peerName, files) {
   try {
+    const totalBytes = files.reduce((s, f) => s + f.size, 0);
+    setProgress(`⏳ Đang chờ ${peerName} chấp nhận...`, `${files.length} file (${fmtSize(totalBytes)})`, 0);
+    const accepted = await requestTransferApproval(peerId, peerName, files, totalBytes);
+    if (!accepted) {
+      setProgress(`✕ ${peerName} đã từ chối nhận file`, `${files.length} file chưa được gửi`, 0);
+      return;
+    }
+
     setProgress(`Đang kết nối P2P tới ${peerName}...`, `Chuẩn bị gửi ${files.length} file`, 0);
     const dc = await ensureChannel(peerId, peerName);
-    const totalBytes = files.reduce((s, f) => s + f.size, 0);
     let sentBytes = 0;
 
     dc.send(JSON.stringify({ type: 'batch-start', count: files.length, totalBytes }));
